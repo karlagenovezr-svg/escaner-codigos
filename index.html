@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Escaner de codigos</title>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6f8;color:#1b1f23;padding:12px}
+main{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1{font-size:20px;margin:4px 0}
+.card{background:#fff;border-radius:12px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+label{display:block;font-size:13px;color:#5f6b76;margin:12px 0 4px}
+input,select,textarea{width:100%;font-size:17px;padding:10px;border:1px solid #cfd6dd;border-radius:8px;background:#fff;font-family:inherit}
+textarea{min-height:70px;resize:vertical}
+video{width:100%;border-radius:10px;background:#000;display:none;aspect-ratio:4/3;object-fit:cover;margin-bottom:10px}
+video.on{display:block}
+button{font-size:17px;padding:12px;border:0;border-radius:10px;width:100%;background:#1565c0;color:#fff;font-weight:600}
+button.sec{background:#e3e9ef;color:#1b1f23}
+button:disabled{opacity:.5}
+.hint{font-size:13px;color:#5f6b76;margin:8px 0 0}
+#status{font-size:15px;min-height:22px;padding:8px;border-radius:8px;text-align:center;margin:12px 0 0}
+#status:empty{display:none}
+.ok{background:#e8f5e9;color:#2e7d32}
+.err{background:#ffebee;color:#c62828}
+.info{background:#e3f2fd;color:#0d47a1}
+</style>
+</head>
+<body>
+<main>
+<h1>Escaner de codigos</h1>
+
+<div class="card">
+  <video id="cam" playsinline muted></video>
+  <button id="btnScan" type="button" class="sec">Escanear con camara</button>
+  <p class="hint" id="scanHint">Apunta al codigo EAN-13 o Code 128.</p>
+</div>
+
+<form id="form" class="card" autocomplete="off">
+  <label for="tipo">Tipo</label>
+  <select id="tipo">
+    <option value="Bodega">Bodega</option>
+    <option value="Medidor">Medidor</option>
+  </select>
+
+  <label for="codigo">Codigo</label>
+  <input id="codigo" inputmode="numeric" placeholder="Escanea o escribe el codigo" required>
+  <p class="hint" id="formato">Formato: manual</p>
+
+  <label for="cantidad" id="cantLabel">Cantidad</label>
+  <input id="cantidad" type="number" step="any" min="0" value="1" required>
+
+  <label for="usuario">Usuario</label>
+  <input id="usuario" required>
+
+  <label for="notas">Notas</label>
+  <textarea id="notas"></textarea>
+
+  <div style="margin-top:14px"><button type="submit" id="btnSave">Guardar</button></div>
+  <p id="status"></p>
+</form>
+</main>
+<script>
+const ENDPOINT = 'https://script.google.com/macros/s/AKfycbwQadtdoNUPOXN116c6BErTY0S2Nm3wC0JkX5wCDJnpx3oNwZcHcVic-v5_rEzPsKnbcA/exec';
+const TOKEN = 'KG-esc-7Qm2vXr9LpT4wZ8kBn6Yd3Hs1Jf';
+const HOJA = 'Escaneos';
+
+const $ = id => document.getElementById(id);
+const tipo = $('tipo'), codigo = $('codigo'), cantidad = $('cantidad'), usuario = $('usuario');
+const notas = $('notas'), formatoEl = $('formato'), cantLabel = $('cantLabel'), statusEl = $('status');
+const btnSave = $('btnSave'), btnScan = $('btnScan'), cam = $('cam'), scanHint = $('scanHint');
+
+let formato = 'manual';
+let controls = null;
+let lastCode = '', lastTime = 0;
+
+usuario.value = localStorage.getItem('usuario') || '';
+tipo.value = localStorage.getItem('tipo') || 'Bodega';
+updateLabel();
+
+function updateLabel() {
+  cantLabel.textContent = tipo.value === 'Medidor' ? 'Lectura' : 'Cantidad';
+}
+tipo.addEventListener('change', () => {
+  localStorage.setItem('tipo', tipo.value);
+  updateLabel();
+});
+
+function setStatus(msg, cls) {
+  statusEl.textContent = msg;
+  statusEl.className = cls || '';
+}
+
+function setFormato(f) {
+  formato = f;
+  formatoEl.textContent = 'Formato: ' + f;
+}
+
+codigo.addEventListener('input', () => setFormato('manual'));
+
+function stopScan() {
+  if (controls) { try { controls.stop(); } catch (e) {} controls = null; }
+  cam.classList.remove('on');
+  btnScan.textContent = 'Escanear con camara';
+  scanHint.textContent = 'Apunta al codigo EAN-13 o Code 128.';
+}
+
+function nombreFormato(f) {
+  if (f === undefined || f === null || !window.ZXing) return 'escaneado';
+  const n = ZXing.BarcodeFormat[f];
+  if (n === 'EAN_13') return 'EAN-13';
+  if (n === 'CODE_128') return 'Code 128';
+  return n || 'escaneado';
+}
+
+async function startScan() {
+  if (!window.ZXing) { setStatus('No se cargo el lector de codigos. Revisa tu conexion.', 'err'); return; }
+  try {
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128]);
+    const reader = new ZXing.BrowserMultiFormatReader(hints, 300);
+    cam.classList.add('on');
+    btnScan.textContent = 'Detener camara';
+    scanHint.textContent = 'Buscando codigo...';
+    controls = await reader.decodeFromConstraints(
+      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      cam,
+      (result) => {
+        if (!result) return;
+        const text = result.getText();
+        const now = Date.now();
+        if (text === lastCode && now - lastTime < 2000) return;
+        lastCode = text;
+        lastTime = now;
+        codigo.value = text;
+        setFormato(nombreFormato(result.getBarcodeFormat()));
+        if (navigator.vibrate) navigator.vibrate(120);
+        stopScan();
+        cantidad.focus();
+      }
+    );
+  } catch (e) {
+    stopScan();
+    setStatus('No se pudo abrir la camara: ' + (e.message || e) + '. Permite el acceso o escribe el codigo.', 'err');
+  }
+}
+
+btnScan.addEventListener('click', () => { if (controls) stopScan(); else startScan(); });
+
+$('form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  btnSave.disabled = true;
+  setStatus('Guardando...', 'info');
+  const user = usuario.value.trim();
+  localStorage.setItem('usuario', user);
+  const payload = {
+    token: TOKEN,
+    hoja: HOJA,
+    fecha: new Date().toISOString(),
+    tipo: tipo.value,
+    codigo: codigo.value.trim(),
+    formato: formato,
+    cantidad: cantidad.value,
+    usuario: user,
+    notas: notas.value.trim()
+  };
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setStatus('Guardado en la fila ' + data.fila, 'ok');
+      codigo.value = '';
+      cantidad.value = '1';
+      notas.value = '';
+      setFormato('manual');
+    } else {
+      setStatus('No guardado: ' + (data.error || 'error desconocido'), 'err');
+    }
+  } catch (e) {
+    setStatus('No se pudo confirmar el guardado. Revisa la hoja antes de reintentar para no duplicar. (' + e.message + ')', 'err');
+  } finally {
+    btnSave.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
